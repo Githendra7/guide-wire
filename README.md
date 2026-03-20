@@ -12,8 +12,7 @@
 7. System Architecture
 8. Tech Stack
 9. Team
-10. Repository Structure
-11. Demo Video
+10. Demo Video
 
 
 ## 1. Problem Context
@@ -334,40 +333,70 @@ A claim only reaches the payout engine if it clears all four gates. This layered
 
 ## 7. System Architecture
 
-GigProtect follows an **event-driven microservices architecture** deployed as a lightweight monorepo. This provides clean separation of concerns while remaining fast to build and demo in a hackathon setting.
+GigShield follows an **event-driven microservices architecture** deployed as a 
+lightweight monorepo. This provides clean separation of concerns while remaining 
+fast to build and demo in a hackathon setting.
+
+### Layers at a Glance
+
+**Client Layer**
+The worker-facing React PWA, the insurer admin dashboard, and the notification 
+service (WhatsApp / SMS / Push) all live here. Every client communicates exclusively 
+over HTTPS — no direct database access, no internal service calls.
+
+**API Gateway + Auth**
+All traffic — from workers, admins, and background jobs — passes through a single 
+FastAPI gateway. JWT authentication, rate limiting, CORS enforcement, and SSL 
+termination happen here before any request reaches a service.
+
+**Service Layer**
+Four independent services handle all business logic:
+
+- The **Policy Engine** manages worker onboarding, risk profiling, plan selection, 
+  and the full policy lifecycle.
+- The **Trigger Monitor** runs as a background APScheduler job every 15 minutes, 
+  polling weather, AQI, government, and platform APIs independently of any user 
+  session. This is the heart of the parametric promise — no human initiates a claim.
+- The **ML Engine** runs as a standalone microservice exposing the three models 
+  (risk scoring, fraud detection, disruption prediction) via internal API endpoints. 
+  Keeping it separate means models can be retrained and redeployed without touching 
+  the policy or payout logic.
+- The **Payout Engine** handles claim validation, Razorpay integration, UPI 
+  disbursement, and post-payout notification dispatch.
+
+**Data Layer**
+- **PostgreSQL** stores all transactional records — workers, policies, claims, 
+  and payouts — with full ACID compliance.
+- **Redis** manages trigger event deduplication (TTL-keyed per event window), 
+  session state, and real-time fraud flags.
+- **External APIs** (OpenWeatherMap, AQICN, mock platform APIs) are abstracted 
+  behind a single integration layer with a mock/real toggle via environment 
+  variables — making the demo fully runnable offline.
 
 
-┌─────────────────────────────────────────────────────────────┐
-│                        CLIENT LAYER                         │
-│  Worker PWA (React)  │  Admin Dashboard  │  Notifications   │
-└──────────────────────────────┬──────────────────────────────┘
-                               │ HTTPS
-┌──────────────────────────────▼──────────────────────────────┐
-│               API GATEWAY + AUTH (FastAPI)                  │
-│           JWT Authentication · Rate Limiting · CORS         │
-└────┬───────────────┬──────────────────┬─────────────────────┘
-     │               │                  │
-┌────▼────┐   ┌──────▼──────┐   ┌───────▼───────┐   ┌────────────┐
-│ Policy  │   │  Trigger    │   │  ML Engine    │   │  Payout    │
-│ Engine  │   │  Monitor    │   │  (3 models)   │   │  Engine    │
-│         │   │  (scheduler)│   │               │   │            │
-└────┬────┘   └──────┬──────┘   └───────┬───────┘   └─────┬──────┘
-     │               │                  │                   │
-┌────▼───────────────▼──────────────────▼───────────────────▼────┐
-│                         DATA LAYER                             │
-│  PostgreSQL       │  Redis Cache    │  Weather/AQI APIs        │
-│  (workers,        │  (sessions,     │  (OpenWeatherMap,        │
-│   policies,       │   trigger state,│   AQICN, mock platform)  │
-│   claims)         │   fraud flags)  │                          │
-└────────────────────────────────────────────────────────────────┘
+### Key Architectural Decisions
 
+**Trigger Monitor is a scheduler, not a user action.**
+The monitor runs every 15 minutes as a background job, completely decoupled from 
+user sessions. A worker does not need to open the app for a payout to fire. This 
+is what makes GigShield genuinely parametric — the system watches, not the worker.
 
-**Key architectural decisions:**
+**Redis for trigger state deduplication.**
+When a trigger fires, its state is written to Redis with a TTL matching the event 
+window (typically 6–12 hours). Any subsequent poll that detects the same event 
+within that window is silently dropped, preventing duplicate payouts for the same 
+disruption.
 
-- **Trigger Monitor as a background scheduler** (not user-initiated): The monitor runs as an APScheduler job every 15 minutes, completely independent of user sessions. This is the heart of the parametric promise — no human initiates a claim.
-- **Redis for trigger state**: When a trigger fires, its state is cached in Redis with a TTL to prevent duplicate payouts for the same event window.
-- **Separate ML Engine service**: The three ML models run as a standalone FastAPI microservice, allowing model updates without touching the policy or payout logic.
-- **Mock-first integrations**: All external APIs (platform order data, payment gateway) are implemented with a mock/real toggle via environment variables, making the demo fully runnable offline.
+**ML Engine as an isolated service.**
+Separating the ML layer means the three models can be retrained on new data, 
+versioned in MLflow, and swapped without any downtime to the policy or payout 
+services. In production, this also allows the ML service to scale independently 
+based on inference load.
+
+**Mock-first external integrations.**
+Every external API — weather, AQI, platform order data, payment gateway — is 
+implemented with a mock/real toggle controlled by a single environment variable. 
+The entire stack runs offline for demo purposes without changing a line of code.
 
 
 
@@ -566,33 +595,5 @@ Isolation Forest Composite Fraud Score
  -> Prahalya
  -> Snathiya
 
-
-## 11.  Repository Structure
-
-
-gigprotect/
-├── backend/
-│   ├── app/
-│   │   ├── api/          # FastAPI route handlers
-│   │   ├── models/       # SQLAlchemy ORM models
-│   │   ├── services/     # Business logic (policy, payout, trigger)
-│   │   ├── ml/           # ML model training and inference
-│   │   └── scheduler/    # APScheduler trigger monitor jobs
-│   ├── tests/
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── pages/        # Worker app pages
-│   │   ├── components/   # Reusable UI components
-│   │   └── admin/        # Insurer dashboard
-│   └── package.json
-├── data/
-│   └── synthetic/        # Synthetic training data for ML models
-├── docker-compose.yml
-└── README.md
-
-
-
-
-## 12. Demo Video
+## 11. Demo Video
 
